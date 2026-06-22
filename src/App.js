@@ -101,6 +101,11 @@ function ChatPage({ connected, agentStatus }) {
         body: JSON.stringify({ message: msg, history }),
       });
 
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error('Server returned an unexpected response. Restart with npm start and use http://localhost:3000');
+      }
+
       const data = await response.json();
 
       if (!response.ok || data.error) {
@@ -114,8 +119,9 @@ function ChatPage({ connected, agentStatus }) {
         }
         setMessages(prev => [...prev, { role: 'assistant', html }]);
       }
-    } catch {
-      setMessages(prev => [...prev, { role: 'assistant', html: '<span style="color:#e53e3e;">⚠ Connection error. Make sure the agent server is running (<code>npm start</code>).</span>' }]);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'Unknown error';
+      setMessages(prev => [...prev, { role: 'assistant', html: `<span style="color:#e53e3e;">⚠ Connection error: ${detail.replace(/&/g,'&amp;').replace(/</g,'&lt;')}. Try refreshing, or use <strong>http://localhost:3000</strong> and restart with <code>npm start</code>.</span>` }]);
     }
     setLoading(false);
     setLoadingStatus('');

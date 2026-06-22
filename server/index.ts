@@ -1,4 +1,3 @@
-import cors from 'cors';
 import express from 'express';
 import { runAgent } from '../src/agent/agent';
 import type { Message } from '../src/agent/types';
@@ -7,22 +6,8 @@ import { getAnthropicApiKey, isAgentConfigured, sanitizeClientError } from './en
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
 
-const ALLOWED_ORIGINS = new Set([
-  'http://localhost:3000',
-  'http://127.0.0.1:3000',
-]);
-
-app.use(
-  cors({
-    origin(origin, callback) {
-      if (!origin || ALLOWED_ORIGINS.has(origin)) {
-        callback(null, true);
-      } else {
-        callback(new Error('Not allowed by CORS'));
-      }
-    },
-  })
-);
+// No CORS middleware — the React dev server proxies /api/* to this server,
+// so the browser only talks to localhost:3000 (same-origin).
 app.use(express.json({ limit: '1mb' }));
 
 app.get('/api/health', (_req, res) => {
