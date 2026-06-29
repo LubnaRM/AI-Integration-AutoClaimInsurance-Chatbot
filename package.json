@@ -6,6 +6,7 @@
   "dependencies": {
     "cors": "^2.8.5",
     "express": "^4.21.2",
+    "http-proxy-middleware": "^3.0.5",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "react-scripts": "5.0.1"
@@ -19,8 +20,10 @@
     "typescript": "^4.9.5"
   },
   "scripts": {
-    "start": "concurrently \"npm run server\" \"react-scripts start\"",
+    "start": "concurrently \"npm run server\" \"npm run rag-api\" \"react-scripts start\"",
+    "setup-db": "powershell -ExecutionPolicy Bypass -File scripts/setup-postgres.ps1",
     "server": "tsx server/index.ts",
+    "rag-api": "dotnet run --project rag-api/RagApi.csproj",
     "build": "react-scripts build",
     "build:server": "tsc -p tsconfig.server.json"
   },

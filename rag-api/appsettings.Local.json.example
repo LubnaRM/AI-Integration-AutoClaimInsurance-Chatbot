@@ -1,0 +1,3 @@
+{
+  "DATABASE_URL": "Host=localhost;Port=5432;Database=auto_claim_rag;Username=postgres;Password=YOUR_POSTGRES_PASSWORD_HERE"
+}

@@ -7,3 +7,7 @@ build/
 *.pem
 *.key
 secrets/
+rag-api/bin/
+rag-api/obj/
+rag-api/appsettings.Development.json
+rag-api/appsettings.Local.json

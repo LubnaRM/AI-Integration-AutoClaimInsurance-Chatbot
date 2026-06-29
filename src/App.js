@@ -1,5 +1,11 @@
 import React, { useState, useRef, useEffect } from 'react';
 import './App.css';
+import KnowledgeBasePage from './KnowledgeBasePage';
+import LoginPage from './LoginPage';
+import UserPortalPage from './UserPortalPage';
+import AdminPage from './AdminPage';
+
+const ROLE_KEY = 'claim_portal_role';
 
 const QUICK_STARTERS = [
   { label: '🚗 Collision', text: 'I was in a collision with another vehicle' },
@@ -24,7 +30,7 @@ const HOW_IT_WORKS_STEPS = [
   {
     icon: 'fa-solid fa-screwdriver-wrench',
     title: 'Agent Uses Smart Tools',
-    description: 'Behind the scenes, the agent can look up policies, estimate repair costs, analyze accident reports, and search the web for current regulations or recall information.',
+    description: 'Behind the scenes, the agent searches the internal RAG knowledge base (PostgreSQL), looks up policies, estimates repair costs, analyzes accident reports, and searches the web when needed.',
   },
   {
     icon: 'fa-solid fa-file-shield',
@@ -69,11 +75,13 @@ function ChatPage({ connected, agentStatus }) {
   const [messages, setMessages] = useState([
     {
       role: 'assistant',
-      html: `Hello! I'm your <strong>Auto Insurance Claim Assistant</strong> — an AI agent that can look up policies, estimate repair costs, analyze accident reports, and search the web to help with your claim.<br/><br/>To get started, could you tell me: <strong>what type of incident occurred?</strong><br/><em style="color:#5a6a7a;font-size:13px;">(e.g., collision, theft, vandalism, weather damage, hit-and-run, glass damage)</em>`,
+      html: `Hello! I'm your <strong>Auto Insurance Claim Assistant</strong> — an AI agent with access to your company's knowledge base, claim history, and repair pricing data.<br/><br/>To get started, could you tell me: <strong>what type of incident occurred?</strong><br/><em style="color:#5a6a7a;font-size:13px;">(e.g., collision, theft, vandalism, weather damage, hit-and-run, glass damage)</em><br/><br/><em style="color:#5a6a7a;font-size:13px;">Already have a catalog part code? Use the <strong>Part code lookup</strong> field below (e.g. MB-FB-2021) for the exact aftermarket value.</em>`,
     },
   ]);
   const [history, setHistory] = useState([]);
   const [input, setInput] = useState('');
+  const [partCode, setPartCode] = useState('');
+  const [partQuote, setPartQuote] = useState('');
   const [loading, setLoading] = useState(false);
   const [loadingStatus, setLoadingStatus] = useState('');
   const chatBodyRef = useRef(null);
@@ -134,6 +142,22 @@ function ChatPage({ connected, agentStatus }) {
     }
   };
 
+  const lookupPartCode = () => {
+    const code = partCode.trim().toUpperCase();
+    if (!code || !connected || loading) return;
+    const quote = partQuote.trim();
+    let msg = `Look up the aftermarket value for part code ${code}.`;
+    if (quote) {
+      const amount = Number(quote.replace(/[$,]/g, ''));
+      if (!Number.isNaN(amount) && amount > 0) {
+        msg += ` I was quoted $${amount.toLocaleString()} — please evaluate my claim against the approved aftermarket benchmark.`;
+      }
+    }
+    setPartCode('');
+    setPartQuote('');
+    sendMessage(msg);
+  };
+
   const placeholder = !connected
     ? 'Waiting for agent server…'
     : 'Describe your incident or answer the assistant\'s question… (Enter to send)';
@@ -167,6 +191,38 @@ function ChatPage({ connected, agentStatus }) {
         ))}
       </div>
 
+      <div className="part-lookup-row">
+        <span><i className="fa-solid fa-barcode" style={{ marginRight: 5 }} />Part code lookup:</span>
+        <input
+          type="text"
+          className="part-code-input"
+          placeholder="e.g. MB-FB-2021"
+          value={partCode}
+          onChange={(e) => setPartCode(e.target.value.toUpperCase())}
+          onKeyDown={(e) => e.key === 'Enter' && lookupPartCode()}
+          disabled={!connected || loading}
+          aria-label="Catalog part code"
+        />
+        <input
+          type="text"
+          className="part-quote-input"
+          placeholder="Your quote $ (optional)"
+          value={partQuote}
+          onChange={(e) => setPartQuote(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && lookupPartCode()}
+          disabled={!connected || loading}
+          aria-label="Optional quote amount"
+        />
+        <button
+          type="button"
+          className="part-lookup-btn"
+          onClick={lookupPartCode}
+          disabled={!connected || loading || !partCode.trim()}
+        >
+          Aftermarket value
+        </button>
+      </div>
+
       <div className="chat-input">
         <textarea
           rows={2}
@@ -191,7 +247,7 @@ function HowItWorksPage() {
         <i className="fa-solid fa-circle-info hiw-intro-icon" />
         <div>
           <h2>How This Tool Works</h2>
-          <p>The Auto Insurance Claim Assistant is an AI agent that guides you through filing a claim step by step — no forms, no hold music. It can call specialized tools to look up policies, estimate costs, and search the web.</p>
+          <p>The Auto Insurance Claim Assistant is an AI agent with a PostgreSQL RAG pipeline. It searches internal documents, prior claim history, and aftermarket part pricing before consulting the web.</p>
         </div>
       </div>
 
@@ -221,6 +277,9 @@ function HowItWorksPage() {
         <div className="hiw-card hiw-card-docs">
           <h4><i className="fa-solid fa-screwdriver-wrench" /> Agent Tools</h4>
           <ul>
+            <li><strong>get_relevant_information</strong> — RAG search + claim history + evaluation</li>
+            <li><strong>part_code_lookup</strong> — Exact aftermarket value by catalog code</li>
+            <li><strong>save_approved_claim</strong> — Records approved claims to PostgreSQL</li>
             <li><strong>policy_lookup</strong> — Coverage &amp; deductibles</li>
             <li><strong>claim_estimator</strong> — Repair cost ranges</li>
             <li><strong>accident_report_analyzer</strong> — Parse police reports</li>
@@ -242,9 +301,23 @@ function HowItWorksPage() {
 }
 
 export default function App() {
-  const [page, setPage] = useState('chat');
+  const [role, setRole] = useState(() => sessionStorage.getItem(ROLE_KEY));
+  const [page, setPage] = useState(() => (sessionStorage.getItem(ROLE_KEY) === 'admin' ? 'admin' : 'portal'));
   const [connected, setConnected] = useState(false);
   const [agentStatus, setAgentStatus] = useState('checking');
+  const [dbConnected, setDbConnected] = useState(null);
+
+  const selectRole = (r) => {
+    sessionStorage.setItem(ROLE_KEY, r);
+    setRole(r);
+    setPage(r === 'admin' ? 'admin' : 'portal');
+  };
+
+  const signOut = () => {
+    sessionStorage.removeItem(ROLE_KEY);
+    setRole(null);
+    setPage('portal');
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -257,11 +330,15 @@ export default function App() {
         if (!cancelled) {
           setConnected(true);
           setAgentStatus(data.status);
+          setDbConnected(
+            data.database === 'connected' || data.rag === 'db_only' || data.rag === 'ready'
+          );
         }
       } catch {
         if (!cancelled) {
           setConnected(false);
           setAgentStatus('offline');
+          setDbConnected(null);
         }
       }
     };
@@ -271,22 +348,53 @@ export default function App() {
     return () => { cancelled = true; clearInterval(interval); };
   }, []);
 
-  const statusLabel = connected
-    ? agentStatus === 'ready' ? '● Agent ready' : '● Not configured'
-    : 'Agent offline';
+  const statusLabel = !connected
+    ? 'Agent offline'
+    : dbConnected === false
+      ? '● DB disconnected'
+      : agentStatus === 'ready'
+        ? '● Agent ready'
+        : agentStatus === 'db_only'
+          ? '● DB connected'
+          : '● Not configured';
+
+  const isWide = page === 'admin' || page === 'portal' || page === 'kb' || page === 'hiw';
+
+  if (!role) {
+    return (
+      <div className="app-wrapper app-login-wrap">
+        <LoginPage onSelectRole={selectRole} />
+      </div>
+    );
+  }
 
   return (
-    <div className="app-wrapper">
+    <div className={`app-wrapper${isWide ? ' app-wide' : ''}`}>
       <div className="app-header">
         <div className="logo"><i className="fa-solid fa-shield-halved" /></div>
         <div>
           <h1>Auto Insurance Claim Assistant</h1>
-          <p>AI Agent with tool calling &nbsp;·&nbsp; IT Staff Support Tool</p>
+          <p>
+            {role === 'admin' ? 'Admin / Adjuster portal' : 'Policyholder portal'}
+            &nbsp;·&nbsp; AI Agent with tool calling
+          </p>
         </div>
-        <div className={`status-pill${connected && agentStatus === 'ready' ? ' connected' : ''}`}>
+        <div className={`status-pill${connected && (agentStatus === 'ready' || agentStatus === 'db_only') ? ' connected' : ''}${dbConnected === false ? ' db-warn' : ''}`}>
           {statusLabel}
         </div>
+        <button type="button" className="sign-out-btn" onClick={signOut} title="Switch role">
+          <i className="fa-solid fa-right-from-bracket" />
+        </button>
       </div>
+
+      {connected && dbConnected === false && (
+        <div className="api-bar">
+          <span style={{ fontSize: 13, color: '#b7791f' }}>
+            <i className="fa-solid fa-database" style={{ marginRight: 6 }} />
+            PostgreSQL not connected — run <code>.\scripts\setup-postgres.ps1</code> with your pgAdmin password, then restart <code>npm start</code>.
+          </span>
+        </div>
+      )}
 
       {!connected && (
         <div className="api-bar">
@@ -298,15 +406,36 @@ export default function App() {
       )}
 
       <div className="tab-nav">
+        {role === 'user' && (
+          <button className={`tab-btn${page === 'portal' ? ' active' : ''}`} onClick={() => setPage('portal')}>
+            <i className="fa-solid fa-folder-open" /> My Claims
+          </button>
+        )}
+        {role === 'admin' && (
+          <button className={`tab-btn${page === 'admin' ? ' active' : ''}`} onClick={() => setPage('admin')}>
+            <i className="fa-solid fa-user-gear" /> Admin
+          </button>
+        )}
         <button className={`tab-btn${page === 'chat' ? ' active' : ''}`} onClick={() => setPage('chat')}>
           <i className="fa-solid fa-message" /> Chat
         </button>
+        {role === 'admin' && (
+          <button className={`tab-btn${page === 'kb' ? ' active' : ''}`} onClick={() => setPage('kb')}>
+            <i className="fa-solid fa-database" /> Knowledge Base
+          </button>
+        )}
         <button className={`tab-btn${page === 'hiw' ? ' active' : ''}`} onClick={() => setPage('hiw')}>
           <i className="fa-solid fa-circle-info" /> How It Works
         </button>
       </div>
 
-      {page === 'chat' ? <ChatPage connected={connected} agentStatus={agentStatus} /> : <HowItWorksPage />}
+      {page === 'portal' && role === 'user' && (
+        <UserPortalPage onOpenChat={() => setPage('chat')} />
+      )}
+      {page === 'admin' && role === 'admin' && <AdminPage />}
+      {page === 'chat' && <ChatPage connected={connected} agentStatus={agentStatus} />}
+      {page === 'kb' && role === 'admin' && <KnowledgeBasePage />}
+      {page === 'hiw' && <HowItWorksPage />}
 
       <p className="app-footer">For IT staff use only &nbsp;·&nbsp; Auto insurance claims only &nbsp;·&nbsp; Not for medical or legal advice</p>
     </div>

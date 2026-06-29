@@ -1,20 +1,70 @@
 import express from 'express';
+import { createProxyMiddleware } from 'http-proxy-middleware';
 import { runAgent } from '../src/agent/agent';
 import type { Message } from '../src/agent/types';
 import { getAnthropicApiKey, isAgentConfigured, sanitizeClientError } from './env';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
+const RAG_API_URL = process.env.RAG_API_URL || 'http://localhost:5000';
 
-// No CORS middleware — the React dev server proxies /api/* to this server,
-// so the browser only talks to localhost:3000 (same-origin).
+function ragProxyMount(apiPrefix: string) {
+  return createProxyMiddleware({
+    target: RAG_API_URL,
+    changeOrigin: true,
+    pathRewrite: (path) => `${apiPrefix}${path}`,
+  });
+}
+
+// Proxy must be registered BEFORE express.json() or POST/PUT bodies break (408/timeouts).
+app.use('/api/rag', ragProxyMount('/api/rag'));
+app.use('/api/documents', ragProxyMount('/api/documents'));
+app.use('/api/claims', ragProxyMount('/api/claims'));
+app.use('/api/customers', ragProxyMount('/api/customers'));
+app.use('/api/parts', ragProxyMount('/api/parts'));
+
 app.use(express.json({ limit: '1mb' }));
 
-app.get('/api/health', (_req, res) => {
+app.get('/api/health', async (_req, res) => {
+  let ragStatus = 'unknown';
+  let database: string | undefined;
+  let dbError: string | null | undefined;
+  try {
+    const ragRes = await fetch(`${RAG_API_URL}/api/health`);
+    if (ragRes.ok) {
+      const ragData = (await ragRes.json()) as {
+        status?: string;
+        database?: string;
+        dbError?: string | null;
+      };
+      ragStatus = ragData.status || 'ready';
+      database = ragData.database;
+      dbError = ragData.dbError;
+    } else {
+      ragStatus = 'offline';
+      database = 'disconnected';
+    }
+  } catch {
+    ragStatus = 'offline';
+    database = 'disconnected';
+  }
+
   res.json({
     status: isAgentConfigured() ? 'ready' : 'not_configured',
     agent: true,
-    tools: ['web_search', 'web_fetch', 'policy_lookup', 'claim_estimator', 'accident_report_analyzer'],
+    rag: ragStatus,
+    database,
+    dbError,
+    tools: [
+      'get_relevant_information',
+      'part_code_lookup',
+      'save_approved_claim',
+      'web_search',
+      'web_fetch',
+      'policy_lookup',
+      'claim_estimator',
+      'accident_report_analyzer',
+    ],
   });
 });
 
@@ -63,6 +113,7 @@ app.post('/api/chat', async (req, res) => {
 
 app.listen(PORT, () => {
   console.log(`Agent server running on http://localhost:${PORT}`);
+  console.log(`RAG API proxy target: ${RAG_API_URL}`);
   if (!isAgentConfigured()) {
     console.warn('Warning: Agent not configured. Set ANTHROPIC_API_KEY in your shell environment before starting.');
   }
