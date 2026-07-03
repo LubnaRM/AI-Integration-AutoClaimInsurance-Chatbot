@@ -40,6 +40,123 @@ function EvalBadge({ recommendation }) {
   return <span className={`claim-status ${cls}`}>{label}</span>;
 }
 
+function DeleteConfirmModal({ claim, deleting, onCancel, onConfirm }) {
+  if (!claim) return null;
+  return (
+    <div className="admin-modal-backdrop" role="presentation" onClick={onCancel}>
+      <div
+        className="admin-modal"
+        role="dialog"
+        aria-labelledby="delete-claim-title"
+        aria-modal="true"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="admin-modal-icon admin-modal-icon-danger">
+          <i className="fa-solid fa-triangle-exclamation" />
+        </div>
+        <h3 id="delete-claim-title">Delete this claim?</h3>
+        <p className="admin-modal-lead">
+          This permanently removes sensitive claim data from the database. This action cannot be undone.
+        </p>
+        <dl className="admin-modal-details">
+          <div><dt>Policy</dt><dd><code>{claim.policyNumber}</code></dd></div>
+          <div><dt>Customer</dt><dd>{claim.customerName}</dd></div>
+          <div><dt>Incident</dt><dd>{claim.incidentType}</dd></div>
+          <div><dt>Date</dt><dd>{formatDate(claim.claimDate)}</dd></div>
+          <div><dt>Requested</dt><dd>{formatMoney(claim.claimAmountRequested)}</dd></div>
+          <div><dt>Status</dt><dd><StatusBadge status={claim.status} /></dd></div>
+        </dl>
+        <div className="admin-modal-actions">
+          <button type="button" className="portal-secondary-btn" onClick={onCancel} disabled={deleting}>
+            Cancel
+          </button>
+          <button type="button" className="admin-modal-delete-btn" onClick={onConfirm} disabled={deleting}>
+            {deleting ? 'Deleting…' : 'Yes, delete permanently'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ClaimRowActionsMenu({ claim, open, onToggle, onClose, onEdit, onRequestDelete, deleting }) {
+  const menuRef = React.useRef(null);
+
+  React.useEffect(() => {
+    if (!open) return undefined;
+    const handleClickOutside = (e) => {
+      if (menuRef.current && !menuRef.current.contains(e.target)) {
+        onClose();
+      }
+    };
+    const handleEscape = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [open, onClose]);
+
+  const isPending = claim.status === 'pending';
+
+  return (
+    <div className="claim-actions-menu" ref={menuRef}>
+      <button
+        type="button"
+        className="claim-actions-trigger"
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggle();
+        }}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        title="Claim actions"
+      >
+        <i className="fa-solid fa-ellipsis-vertical" aria-hidden="true" />
+        <span className="sr-only">Actions</span>
+      </button>
+      {open && (
+        <div className="claim-actions-dropdown" role="menu">
+          {isPending ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="claim-actions-item"
+              onClick={(e) => {
+                e.stopPropagation();
+                onClose();
+                onEdit(claim, e);
+              }}
+            >
+              <i className="fa-solid fa-pen" /> Edit pending claim
+            </button>
+          ) : (
+            <p className="claim-actions-hint" role="note">
+              Only pending claims can be edited.
+            </p>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            className="claim-actions-item claim-actions-item-danger"
+            onClick={(e) => {
+              e.stopPropagation();
+              onClose();
+              onRequestDelete(claim, e);
+            }}
+            disabled={deleting}
+          >
+            <i className="fa-solid fa-trash-can" /> Delete claim…
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function AdminPage() {
   const [claims, setClaims] = useState([]);
   const [customers, setCustomers] = useState([]);
@@ -59,6 +176,8 @@ export default function AdminPage() {
   const [lookupDemoMode, setLookupDemoMode] = useState(false);
   const [tableFilter, setTableFilter] = useState('');
   const [deletingId, setDeletingId] = useState(null);
+  const [openActionsId, setOpenActionsId] = useState(null);
+  const [claimToDelete, setClaimToDelete] = useState(null);
   const savingRef = useRef(false);
 
   const isEditing = Boolean(form.claimId);
@@ -411,12 +530,19 @@ export default function AdminPage() {
     persistClaim();
   };
 
-  const deleteClaim = async (c, e) => {
+  const requestDeleteClaim = (c, e) => {
     e?.stopPropagation();
-    const summary = `${c.incidentType} · ${formatDate(c.claimDate)} · ${formatMoney(c.claimAmountRequested)} · ${c.status}`;
-    if (!window.confirm(`Delete this claim permanently?\n\n${summary}\nPolicy ${c.policyNumber}\n\nThis cannot be undone.`)) {
-      return;
-    }
+    setClaimToDelete(c);
+  };
+
+  const cancelDeleteClaim = () => {
+    if (deletingId) return;
+    setClaimToDelete(null);
+  };
+
+  const confirmDeleteClaim = async () => {
+    const c = claimToDelete;
+    if (!c) return;
 
     if (form.claimId === c.id) {
       startNewClaim(c.policyNumber);
@@ -431,12 +557,14 @@ export default function AdminPage() {
       setClaims(getDemoAllClaimsWithAdded());
       setMessage({ type: 'success', text: 'Claim removed from demo session.' });
       setDeletingId(null);
+      setClaimToDelete(null);
       return;
     }
 
     if (demoMode && !isSessionDemo) {
       setMessage({ type: 'error', text: 'Built-in demo seed claims cannot be deleted. Remove duplicates via PostgreSQL when connected.' });
       setDeletingId(null);
+      setClaimToDelete(null);
       return;
     }
 
@@ -452,6 +580,7 @@ export default function AdminPage() {
         throw new Error(data.message || 'Failed to delete claim');
       }
       setMessage({ type: 'success', text: data.message || 'Claim deleted.' });
+      setClaimToDelete(null);
       await loadData();
       if (tableFilter) {
         loadClaimHistory(tableFilter);
@@ -483,7 +612,7 @@ export default function AdminPage() {
       <div className="admin-workflow">
         <span><strong>New:</strong> Enter → Save as pending</span>
         <i className="fa-solid fa-arrow-right" />
-        <span><strong>Review:</strong> Click row → Evaluate → Approve</span>
+        <span><strong>Review:</strong> Actions (⋮) → Edit → Evaluate → Approve</span>
         <i className="fa-solid fa-arrow-right" />
         <span><strong>Refresh</strong> pulls from PostgreSQL</span>
       </div>
@@ -824,27 +953,15 @@ export default function AdminPage() {
                     <td>{formatMoney(c.amountPaid)}</td>
                     <td><StatusBadge status={c.status} /></td>
                     <td className="claim-actions-cell">
-                      <div className="claim-action-btns">
-                        {c.status === 'pending' && (
-                          <button
-                            type="button"
-                            className="claim-edit-btn"
-                            onClick={(e) => loadClaimForEdit(c, e)}
-                            title="Load this pending claim to approve or update"
-                          >
-                            Edit
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="claim-delete-btn"
-                          onClick={(e) => deleteClaim(c, e)}
-                          disabled={deletingId === c.id}
-                          title="Delete this claim permanently"
-                        >
-                          {deletingId === c.id ? '…' : 'Delete'}
-                        </button>
-                      </div>
+                      <ClaimRowActionsMenu
+                        claim={c}
+                        open={openActionsId === c.id}
+                        onToggle={() => setOpenActionsId((id) => (id === c.id ? null : c.id))}
+                        onClose={() => setOpenActionsId(null)}
+                        onEdit={loadClaimForEdit}
+                        onRequestDelete={requestDeleteClaim}
+                        deleting={deletingId === c.id}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -853,6 +970,13 @@ export default function AdminPage() {
           </div>
         )}
       </div>
+
+      <DeleteConfirmModal
+        claim={claimToDelete}
+        deleting={Boolean(claimToDelete && deletingId === claimToDelete.id)}
+        onCancel={cancelDeleteClaim}
+        onConfirm={confirmDeleteClaim}
+      />
     </div>
   );
 }
